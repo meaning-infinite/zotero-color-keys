@@ -23,8 +23,10 @@ export interface EditorHandle {
 
 const READY_POLL_INTERVAL_MS = 500;
 const READY_POLL_MAX_ATTEMPTS = 40;
+const SELECTION_STYLE_ID = "color-keys-note-selection";
 
 const handles = new Map<string, EditorHandle>();
+const pending = new Set<Record<string, any>>();
 let hookInstalled = false;
 let originalRegister: ((instance: any) => void) | null = null;
 let originalUnregister: ((instance: any) => Promise<void>) | null = null;
@@ -56,20 +58,25 @@ function getView(instance: Record<string, any>): any {
 }
 
 async function waitForEditor(instance: Record<string, any>): Promise<void> {
-  for (let attempt = 0; attempt < READY_POLL_MAX_ATTEMPTS; attempt += 1) {
-    await Zotero.Promise.delay(READY_POLL_INTERVAL_MS);
-    try {
+  if (pending.has(instance)) return;
+  pending.add(instance);
+  try {
+    for (let attempt = 0; attempt < READY_POLL_MAX_ATTEMPTS; attempt += 1) {
+      if (!pending.has(instance)) return;
       const win = getIframeWindow(instance);
       const view = getView(instance);
       if (win && view) {
         attachEditor(instance, win, view);
         return;
       }
-    } catch {
-      /* 实例可能在轮询期间被销毁 */
+      await Zotero.Promise.delay(READY_POLL_INTERVAL_MS);
     }
+    if (pending.has(instance)) recordError("waitForEditor", "editor iframe not ready within 20s");
+  } catch (error) {
+    recordError("waitForEditor", error);
+  } finally {
+    pending.delete(instance);
   }
-  recordError("waitForEditor", "editor iframe not ready within 20s");
 }
 
 function isEditableTarget(target: any): boolean {
@@ -171,28 +178,48 @@ function attachEditor(
 
   handles.set(key, handle);
   diagnostics.attachedEditors = handles.size;
+
+  try {
+    const doc = view.dom.ownerDocument as Document;
+    if (!doc.getElementById(SELECTION_STYLE_ID)) {
+      const style = doc.createElement("style");
+      style.id = SELECTION_STYLE_ID;
+      // 让每个文字节点保留自己的字色，选区薄覆在已有底色上。系统高对比度沿用原生选区。
+      style.textContent = `
+        @media (forced-colors: none) {
+          .primary-editor[contenteditable="true"]:not(.ProseMirror-hideselection)::selection,
+          .primary-editor[contenteditable="true"]:not(.ProseMirror-hideselection) ::selection {
+            color: currentColor;
+            background-color: color-mix(in srgb, var(--color-accent, Highlight) 24%, transparent);
+          }
+        }
+      `;
+      doc.head.append(style);
+    }
+  } catch (error) {
+    recordError("noteSelectionStyle", error);
+  }
 }
 
 export function detachEditor(instance: Record<string, any>): void {
+  pending.delete(instance);
   const key = instanceKey(instance);
   const handle = handles.get(key);
   if (!handle) return;
   try {
     handle.iframeWindow?.removeEventListener("keydown", handle.listener, true);
-  } catch {
-    /* iframe 已销毁 */
+    handle.iframeWindow?.document.getElementById(SELECTION_STYLE_ID)?.remove();
+  } catch (error) {
+    recordError("detachEditor", error);
   }
   handles.delete(key);
   diagnostics.attachedEditors = handles.size;
 }
 
 export function detachAllEditors(): void {
+  pending.clear();
   for (const handle of [...handles.values()]) {
-    try {
-      handle.iframeWindow?.removeEventListener("keydown", handle.listener, true);
-    } catch {
-      /* ignore */
-    }
+    detachEditor(handle.instance);
   }
   handles.clear();
   diagnostics.attachedEditors = 0;
@@ -236,6 +263,12 @@ export function installEditorHook(): boolean {
   }
 
   hookInstalled = true;
+  // 插件在笔记已打开时启用，也要为这些现有 iframe 安装选区样式和键盘监听。
+  try {
+    for (const instance of notes._editorInstances ?? []) void waitForEditor(instance);
+  } catch (error) {
+    recordError("existingEditors", error);
+  }
   return true;
 }
 

@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- Use the same color shortcuts in notes and the PDF reader. Select text to add an underline or highlight, or select an existing annotation to change its color and switch between underlining and highlighting.
+- Clear PDF underlines, highlights, or both with the corresponding clear shortcuts.
+
+### Changed
+
+- The PDF selection popup shows a colored A for each underline color. Holding Ctrl (Cmd on macOS) shows the corresponding highlight swatches.
+- Selected note text shows its text and highlight colors as they change.
+- Preferences now group both shortcuts for each color in one row and provide a single reset button.
+
+### Fixed
+
+- PDF color shortcuts can apply annotations again. The reader now receives valid JavaScript when it creates or updates an annotation.
+
 ## [0.2.0-beta.7] - 2026-10-26
 
 ### Fixed

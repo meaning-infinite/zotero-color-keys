@@ -6,11 +6,7 @@
  * - Ctrl+Alt+字母 → 高亮颜色
  * - 焦点在侧栏注释输入框时同样生效（不拦截普通输入，仅拦截含 Alt 的组合）
  *
- * 选区弹窗精简：
- * - 隐藏原生"高亮/下划线"两个 A 按钮
- * - 第一行颜色行最左侧叠加一个模式指示器（默认下划线，按住 Ctrl/Cmd 变高亮色块）
- * - 第二行只保留一行灰色极简说明，行距压缩
- * - 点颜色：默认下划线；按住 Ctrl/Cmd 点 = 高亮
+ * 选区弹窗：整行彩色 A 表示下划线，按住 Ctrl/Cmd 显示原生高亮色块。
  */
 
 import { config } from "../../package.json";
@@ -19,6 +15,7 @@ import { comboFromEvent, matchCommand } from "./keymap";
 import { getKeymap } from "./keymapStore";
 import { resolvePdfColorCommand, type PdfAnnotationType } from "./pdfKeymap";
 
+// 快捷键的批注色来自 Zotero.Annotations.COLORS。弹窗直接使用原生按钮的颜色。
 export const ANNOTATION_COLORS: Record<string, string> = {
   yellow: "#ffd400",
   red: "#ff6666",
@@ -30,15 +27,11 @@ export const ANNOTATION_COLORS: Record<string, string> = {
   gray: "#aaaaaa",
 };
 
-const COLOR_NAMES = Object.keys(ANNOTATION_COLORS);
-
-const attachedReaders = new Set<object>();
-const attachedWindows = new WeakMap<object, Set<any>>();
+const attachedWindows = new Map<any, Map<Document, () => void>>();
 const ctrlDown = new WeakMap<object, boolean>();
-const lastColors = new WeakMap<object, { underline: string; highlight: string }>();
 let pollTimer: number | null = null;
-let renderToolbarHandler: ((event: any) => void) | null = null;
-let selectionPopupHandler: ((event: any) => void) | null = null;
+let renderHandler: ((event: any) => void) | null = null;
+const renderEvents = ["renderToolbar", "renderTextSelectionPopup"] as const;
 
 function getReaderWindow(reader: any): any {
   try {
@@ -49,30 +42,20 @@ function getReaderWindow(reader: any): any {
 }
 
 function execInReader(reader: any, body: string): boolean {
-  const win = getReaderWindow(reader);
-  if (!win?.eval) return false;
-  const script = `(() => { try { ${body} } catch (e) { return false; } })()`;
   try {
-    return !!win.eval(script);
+    const win = getReaderWindow(reader);
+    if (!win?.eval) return false;
+    return !!win.eval(`(() => { ${body} })()`);
   } catch (error) {
     recordError("execInReader", error);
     return false;
   }
 }
 
-function getLastColors(reader: any): { underline: string; highlight: string } {
-  let colors = lastColors.get(reader);
-  if (!colors) {
-    colors = { underline: ANNOTATION_COLORS.red, highlight: ANNOTATION_COLORS.yellow };
-    lastColors.set(reader, colors);
-  }
-  return colors;
-}
-
 function applyColor(reader: any, type: PdfAnnotationType, colorName: string): boolean {
   const hex = ANNOTATION_COLORS[colorName];
   if (!hex) return false;
-  const ok = execInReader(
+  return execInReader(
     reader,
     `
     const reader = window._reader;
@@ -95,15 +78,11 @@ function applyColor(reader: any, type: PdfAnnotationType, colorName: string): bo
       if (annotation && !annotation.readOnly) selectedTargets.push(annotation);
     }
     if (selectedTargets.length) {
-      const updates: Array<{ id: string; color: string; type?: string }> =
-        selectedTargets.map((a) => {
-          const update: { id: string; color: string; type?: string } = {
-            id: a.id,
-            color: hex,
-          };
-          if (a.type === "highlight" || a.type === "underline") update.type = type;
-          return update;
-        });
+      const updates = selectedTargets.map((a) => {
+        const update = { id: a.id, color: hex };
+        if (a.type === "highlight" || a.type === "underline") update.type = type;
+        return update;
+      });
       manager.updateAnnotations(updates);
       if (view._onSetSelectionPopup) view._onSetSelectionPopup();
       return true;
@@ -125,145 +104,75 @@ function applyColor(reader: any, type: PdfAnnotationType, colorName: string): bo
     return false;
     `,
   );
-  if (ok) {
-    const colors = getLastColors(reader);
-    if (type === "highlight") colors.highlight = hex;
-    else colors.underline = hex;
-    updatePopupIndicator(reader);
-  }
-  return ok;
 }
 
 function setCtrlState(reader: any, down: boolean): void {
-  ctrlDown.set(reader, down);
-  try {
-    const doc = getReaderWindow(reader)?.document;
-    doc?.documentElement?.classList.toggle("color-keys-ctrl", down);
-  } catch {
-    /* ignore */
-  }
-}
-
-function isAccelPressed(reader: any): boolean {
-  return ctrlDown.get(reader) === true;
+  if (ctrlDown.get(reader) === down) return;
+  const updated = execInReader(reader, `
+    document.documentElement.classList.toggle("color-keys-ctrl", ${down});
+    return true;
+  `);
+  if (updated) ctrlDown.set(reader, down);
 }
 
 // ---------------------------------------------------------------------------
 // 选区弹窗
 // ---------------------------------------------------------------------------
 
-function injectPopupStyle(reader: any): void {
-  try {
-    const doc = getReaderWindow(reader)?.document;
-    if (!doc?.head) return;
-    if (doc.getElementById("color-keys-popup-style")) return;
-    const style = doc.createElement("style");
+// 用字母遮罩显示原生色块，八个按钮的色值、顺序、标题和焦点均由 Zotero 管理。
+const letterMask = encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><text x="8" y="14" text-anchor="middle" font-family="sans-serif" font-size="17" font-weight="600">A</text></svg>`,
+);
+const popupStyle = `
+  .selection-popup { padding: 6px 8px; }
+  .selection-popup .tool-toggle { display: none !important; }
+  html:not(.color-keys-ctrl) .selection-popup .colors > .color-button svg {
+    mask: url("data:image/svg+xml,${letterMask}") center / contain no-repeat;
+  }
+`;
+
+function injectPopupStyle(reader: any): boolean {
+  return execInReader(reader, `
+    if (!document.head) return false;
+    if (document.getElementById("color-keys-popup-style")) return true;
+    const style = document.createElement("style");
     style.id = "color-keys-popup-style";
-    style.textContent = `
-      .selection-popup { padding: 6px 8px !important; }
-      .selection-popup .tool-toggle { display: none !important; }
-      .selection-popup .colors {
-        display: flex; align-items: center; gap: 4px;
-        padding: 0 0 2px 0; margin: 0;
-      }
-      .selection-popup .color-keys-mode-badge {
-        display: inline-flex; align-items: center; justify-content: center;
-        min-width: 16px; height: 14px; padding: 0 2px;
-        font-size: 12px; font-weight: 700; line-height: 1;
-        border-radius: 3px;
-        border-bottom: 2px solid var(--ck-underline-color, #ff6666);
-      }
-      html.color-keys-ctrl .selection-popup .color-keys-mode-badge {
-        background: var(--ck-highlight-color, #ffd400);
-        border-bottom: none;
-      }
-      .selection-popup .color-keys-hint {
-        font-size: 10px; line-height: 1.1; opacity: .55;
-        margin: 0 0 2px 0; padding: 0 0 0 2px;
-      }
-    `;
-    doc.head.appendChild(style);
-  } catch (error) {
-    recordError("injectPopupStyle", error);
-  }
+    style.textContent = ${JSON.stringify(popupStyle)};
+    document.head.append(style);
+    return true;
+  `);
 }
 
-function updatePopupIndicator(reader: any): void {
+function onPopupClick(reader: any, event: MouseEvent): void {
   try {
-    const doc = getReaderWindow(reader)?.document;
-    const popup = doc?.querySelector(".selection-popup");
-    if (!doc || !popup) return;
-    const colors = popup.querySelector(".colors");
-    if (!colors) return;
-
-    let badge = colors.querySelector(".color-keys-mode-badge");
-    if (!badge) {
-      badge = doc.createElement("span");
-      badge.className = "color-keys-mode-badge";
-      badge.textContent = "Aa";
-      badge.setAttribute(
-        "title",
-        String((Zotero as any).locale ?? "").startsWith("zh")
-          ? "默认下划线，按住 Ctrl 切换高亮"
-          : "Underline by default, hold Ctrl for highlight",
-      );
-      colors.insertBefore(badge, colors.firstChild);
-    }
-
-    const last = getLastColors(reader);
-    (badge as any).style.setProperty("--ck-underline-color", last.underline);
-    (badge as any).style.setProperty("--ck-highlight-color", last.highlight);
-
-    let hint = popup.querySelector(".color-keys-hint");
-    if (!hint) {
-      hint = doc.createElement("div");
-      hint.className = "color-keys-hint";
-      hint.textContent = String((Zotero as any).locale ?? "").startsWith("zh")
-        ? "按住 Ctrl 点色 = 高亮"
-        : "Hold Ctrl + click a color for highlight";
-      colors.insertAdjacentElement("afterend", hint);
-    }
-  } catch (error) {
-    recordError("updatePopupIndicator", error);
-  }
-}
-
-function installSelectionPopup(reader: any, doc: any): void {
-  try {
-    if (!doc) return;
-    injectPopupStyle(reader);
-    updatePopupIndicator(reader);
-    const popup = doc.querySelector(".selection-popup");
-    if (!popup || (popup as any).__colorKeysEnhanced) return;
-    (popup as any).__colorKeysEnhanced = true;
-
-    popup.addEventListener(
-      "click",
-      (event: any) => {
-        try {
-          const button = (event.target as any)?.closest?.("button.color-button");
-          if (!button) return;
-          const row = button.closest(".colors");
-          if (!row) return;
-          const buttons = [...row.querySelectorAll("button.color-button")];
-          const index = buttons.indexOf(button);
-          const name = COLOR_NAMES[index];
-          if (!name) return;
-          const type: PdfAnnotationType = isAccelPressed(reader)
-            ? "highlight"
-            : "underline";
-          if (applyColor(reader, type, name)) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        } catch (error) {
-          recordError("popupClick", error);
-        }
-      },
-      true,
+    const button = (event.target as Element | null)?.closest?.(
+      ".selection-popup .colors > button.color-button",
     );
+    if (!button || event.defaultPrevented || event.button !== 0) return;
+    const color = button.querySelector("svg [fill^='#']")?.getAttribute("fill");
+    if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return;
+    const highlight = Zotero.isMac ? event.metaKey : event.ctrlKey;
+    const type: PdfAnnotationType = highlight ? "highlight" : "underline";
+    const popup = button.closest(".secondary-view")
+      ? "secondaryViewSelectionPopup"
+      : "primaryViewSelectionPopup";
+    // 使用被点击弹窗自己的选区。焦点或 _lastView 可能已移到另一分栏。
+    const added = execInReader(reader, `
+      const reader = window._reader;
+      const state = reader?._state;
+      const annotation = state?.[${JSON.stringify(popup)}]?.annotation;
+      if (!annotation || state.readOnly) return false;
+      return reader._annotationManager.addAnnotation({
+        ...annotation, type: ${JSON.stringify(type)}, color: ${JSON.stringify(color)}
+      });
+    `);
+    if (!added) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // 和原生点色一致，写入成功后收起选区；收起失败也不能重复创建批注。
+    execInReader(reader, "window._reader.setSelectedAnnotations([]); return true;");
   } catch (error) {
-    recordError("installSelectionPopup", error);
+    recordError("popupClick", error);
   }
 }
 
@@ -397,36 +306,84 @@ function onReaderKeyUp(reader: any, event: any): void {
   }
 }
 
-function attachWindow(reader: any, win: any): void {
+function attachWindow(reader: any, win: any, readerUI = false): void {
   if (!win?.addEventListener) return;
   let windows = attachedWindows.get(reader);
   if (!windows) {
-    windows = new Set();
+    windows = new Map();
     attachedWindows.set(reader, windows);
   }
-  if (windows.has(win)) return;
+  let detach: (() => void) | undefined;
   try {
-    win.addEventListener("keydown", (event: any) => onReaderKeyDown(reader, event), true);
-    win.addEventListener("keyup", (event: any) => onReaderKeyUp(reader, event), true);
-    windows.add(win);
-    attachedReaders.add(reader);
+    const doc = win.document;
+    if (!doc || windows.has(doc)) return;
+    const removers: (() => void)[] = [];
+    // 跨 iframe 只传布尔捕获参数，确保点色监听先于 React 的 click 执行。
+    const listen = (type: string, listener: (event: any) => void, capture = true) => {
+      win.addEventListener(type, listener, capture);
+      removers.push(() => win.removeEventListener(type, listener, capture));
+    };
+    const isMac = Zotero.isMac;
+    detach = () => {
+      windows.delete(doc);
+      for (const remove of removers) remove();
+      if (readerUI) {
+        ctrlDown.delete(reader);
+        if (!win.closed && getReaderWindow(reader)?.document === doc) {
+          execInReader(reader, `
+            document.getElementById("color-keys-popup-style")?.remove();
+            document.documentElement.classList.remove("color-keys-ctrl");
+            return true;
+          `);
+        }
+      }
+    };
+    if (readerUI && !injectPopupStyle(reader)) return;
+    listen("pagehide", detach, false);
+    listen("keydown", (event) => onReaderKeyDown(reader, event));
+    listen("keyup", (event) => onReaderKeyUp(reader, event));
+    // 进入阅读器之前已按住修饰键，或者切到别的窗口松开，也要反映实际状态。
+    listen("pointermove", (event: PointerEvent) => {
+      setCtrlState(reader, isMac ? event.metaKey : event.ctrlKey);
+    });
+    listen("blur", () => setCtrlState(reader, false), false);
+    if (readerUI) {
+      listen("click", (event) => onPopupClick(reader, event));
+    }
+    windows.set(doc, detach);
   } catch (error) {
+    detach?.();
     recordError("attachWindow", error);
   }
 }
 
-function syncReaderCount(): void {
+function detachReader(reader: any): void {
+  for (const detach of attachedWindows.get(reader)?.values() ?? []) {
+    try {
+      detach();
+    } catch (error) {
+      recordError("detachReader", error);
+    }
+  }
+  attachedWindows.delete(reader);
+}
+
+function syncReaders(): void {
   try {
     const readers = (Zotero as any).Reader?._readers ?? [];
     diagnostics.pdfReaders = readers.length;
-  } catch {
-    diagnostics.pdfReaders = 0;
+    for (const reader of attachedWindows.keys()) {
+      if (!readers.includes(reader)) detachReader(reader);
+    }
+    for (const reader of readers) ensureReaderListeners(reader);
+  } catch (error) {
+    recordError("syncReaders", error);
   }
 }
 
 function ensureReaderListeners(reader: any): void {
   if (!reader) return;
-  attachWindow(reader, getReaderWindow(reader));
+  attachWindow(reader, getReaderWindow(reader), true);
   try {
     const internal = reader._internalReader;
     if (!internal) return;
@@ -447,45 +404,22 @@ export function installPdfBridge(): boolean {
     const Reader = (Zotero as any).Reader;
     if (!Reader) return false;
 
-    for (const reader of Reader._readers ?? []) ensureReaderListeners(reader);
-    syncReaderCount();
+    syncReaders();
 
-    renderToolbarHandler = (event: any) => {
+    renderHandler = (event: any) => {
       try {
         ensureReaderListeners(event?.reader);
-        injectPopupStyle(event?.reader);
       } catch (error) {
-        recordError("renderToolbar", error);
-      }
-    };
-    selectionPopupHandler = (event: any) => {
-      try {
-        installSelectionPopup(event?.reader, event?.doc);
-      } catch (error) {
-        recordError("renderTextSelectionPopup", error);
+        recordError("readerRender", error);
       }
     };
 
     if (typeof Reader.registerEventListener === "function") {
-      Reader.registerEventListener("renderToolbar", renderToolbarHandler, config.addonID);
-      Reader.registerEventListener(
-        "renderTextSelectionPopup",
-        selectionPopupHandler,
-        config.addonID,
-      );
+      for (const type of renderEvents) Reader.registerEventListener(type, renderHandler, config.addonID);
     }
 
     if (pollTimer === null) {
-      pollTimer = setInterval(() => {
-        try {
-          for (const reader of (Zotero as any).Reader?._readers ?? []) {
-            ensureReaderListeners(reader);
-          }
-          syncReaderCount();
-        } catch (error) {
-          recordError("pollReaders", error);
-        }
-      }, 2000) as unknown as number;
+      pollTimer = setInterval(syncReaders, 2000) as unknown as number;
     }
     diagnostics.pdfBridge = true;
     return true;
@@ -498,22 +432,16 @@ export function installPdfBridge(): boolean {
 export function uninstallPdfBridge(): void {
   diagnostics.pdfBridge = false;
   diagnostics.pdfReaders = 0;
-  attachedReaders.clear();
+  for (const reader of attachedWindows.keys()) detachReader(reader);
   try {
     const Reader = (Zotero as any).Reader;
-    if (Reader && typeof Reader.unregisterEventListener === "function") {
-      if (renderToolbarHandler) {
-        Reader.unregisterEventListener("renderToolbar", renderToolbarHandler);
-      }
-      if (selectionPopupHandler) {
-        Reader.unregisterEventListener("renderTextSelectionPopup", selectionPopupHandler);
-      }
+    if (renderHandler && typeof Reader?.unregisterEventListener === "function") {
+      for (const type of renderEvents) Reader.unregisterEventListener(type, renderHandler);
     }
   } catch {
     /* ignore */
   }
-  renderToolbarHandler = null;
-  selectionPopupHandler = null;
+  renderHandler = null;
   if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;

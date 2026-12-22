@@ -12,7 +12,7 @@
 
 <p align="center">
   <b>在 Zotero 笔记里按一下快捷键就上色，不再点三次菜单。</b><br>
-  <sub>Keyboard-first text color and highlight color for Zotero notes. 8 official colors, custom keybindings, selection-aware.</sub>
+  <sub>Color shortcuts for Zotero notes and PDF annotations. 8 official colors, custom keybindings, selection-aware.</sub>
 </p>
 
 ---
@@ -28,8 +28,9 @@
 - 🎨 **8 种 Zotero 官方颜色** —— 文字色与高亮色各 8 种，颜色值与 Zotero 内置调色板完全一致
 - ⌨️ **两套默认键位** —— `Alt+字母` 改文字色，`Ctrl+Alt+字母` 改高亮色，参考幕布键位布局
 - 🎯 **选区优先，段落兜底** —— 有选区作用选区，没有选区作用当前段落
+- **选中时预览颜色** —— 字色和高亮直接显示在所选文字上，可连续换色或再次按同色取消
 - 🔁 **同色再按一次取消** —— 天然 toggle，不需要额外“清除”键
-- 🛠 **全部可自定义** —— 设置面板里逐个录制键位，带冲突检测、单行/整体恢复默认
+- 🛠 **全部可自定义** —— 设置面板里逐个录制键位，支持冲突检测和全部恢复默认
 - 🌍 **中繁英三语** —— 简中 / 繁中 / English
 - 🧩 **Better Notes 可选增强** —— 装了 BN 时，颜色命令也会出现在它的 Magic Key 命令面板里
 - 🪶 **独立实现，MIT** —— 不复制 AGPL 代码，原生编辑器与 BN 编辑器共用同一套实现
@@ -67,7 +68,7 @@
 
 > Windows 上 `Ctrl+Alt` 接近 AltGr，个别键盘布局可能吞键。若快捷键不响应，到设置里改成 `Ctrl+Shift+Alt` 组合即可。
 
-## PDF 阅读器快捷键（beta）
+## PDF 阅读器快捷键
 
 PDF 里没有“文字颜色”，只有批注颜色。用修饰键区分批注类型，和笔记侧保持一致：
 
@@ -79,10 +80,7 @@ PDF 里没有“文字颜色”，只有批注颜色。用修饰键区分批注�
 - 焦点在侧栏注释输入框里时快捷键**同样生效**，不需要先切换焦点
 - 选中已有批注后按快捷键：类型不一致会先转换类型再改色（选中的是高亮按 `Alt+字母` → 变成下划线，反之亦然）
 - 清除：`Alt+D` 删下划线、`Ctrl+Alt+D` 删高亮、`Ctrl+Alt+Shift+D` 删两者（作用于选中批注或选区覆盖的批注）
-- 选中文本后弹出的工具条已精简：
-  - 第一行 8 个颜色保留，最左侧叠加一个模式指示器（默认“Aa + 下划线”，按住 `Ctrl`/`Cmd` 变成高亮色块）
-  - 第二行原来“高亮 / 下划线”两个 A 按钮被移除，只留一行灰色极简说明，行距压缩
-  - 默认点颜色 = 下划线；按住 `Ctrl`/`Cmd` 点颜色 = 高亮
+- 选中文本后，点击弹窗里的彩色 **A** 加同色下划线。按住 `Ctrl`（macOS 用 `Cmd`），整行变为色块，点击加同色高亮。松键恢复彩色 **A**
 - 选中的已有批注按颜色快捷键 = 直接改色，不叠新批注
 
 ## 安装
@@ -112,14 +110,13 @@ Zotero → 工具 → 插件 → 插件市场，搜索 **Zotero Color Keys**，�
 
 | 项 | 范围 |
 |---|---|
-| Zotero | 8.0 – 10.*（开发与测试在 10.0.6） |
+| Zotero | 8.0 – 10.*（本版在 Windows 版 Zotero 10.0.8 验证） |
 | 编辑器 | Zotero 原生笔记（标签页 / 侧栏 / 独立窗口）、Better Notes 富文本编辑器与独立笔记窗口 |
 | 系统 | Windows / macOS / Linux |
 | 许可 | MIT |
 
 ## 已知限制
 
-- **PDF 阅读器**：高亮/下划线快捷键仍在 beta，需要真实 PDF 验证；阅读器颜色按钮图标的 Ctrl 态改造还在计划中
 - 纯文本选区才能新建 PDF 批注；无文本层的扫描 PDF 只能改已有批注或手绘标注的颜色
 - Better Notes 的 Markdown 模式暂不接管（CodeMirror 源视图里直接写颜色会污染源码），会透传按键
 - 只读笔记不拦截快捷键，按键原样透传
@@ -162,14 +159,16 @@ Issues 与 PR 都欢迎。提 PR 前请先看 [AGENTS.md](AGENTS.md)；改行为
 <details>
 <summary><b>English</b></summary>
 
-**Zotero Color Keys** adds customizable keyboard shortcuts for text color and highlight color in Zotero notes.
+**Zotero Color Keys** adds customizable color shortcuts for Zotero notes and PDF annotations.
 
 - 8 official Zotero colors, selection-first with current-paragraph fallback
 - Press the same color again to remove it
+- See text and highlight color changes directly on the selected note text
+- In the PDF selection popup, click a colored **A** to underline. Hold **Ctrl** (**Cmd** on macOS) to show swatches and click one to highlight
 - `Alt+letter` for text color, `Ctrl+Alt+letter` for highlight, fully rebindable in Preferences → Color Keys
 - Works in the native note editor and Better Notes editors; optional Magic Key integration
 - zh-CN / zh-TW / en-US UI, MIT licensed
 
-Install from the Zotero Add-on Market or from [Releases](https://github.com/meaning-infinite/zotero-color-keys/releases/latest). PDF reader support is planned for v1.1.
+Install from the Zotero Add-on Market or from [Releases](https://github.com/meaning-infinite/zotero-color-keys/releases/latest).
 
 </details>
